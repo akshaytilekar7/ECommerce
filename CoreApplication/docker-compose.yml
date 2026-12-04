@@ -1,0 +1,185 @@
+name: ec
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${SQL_SA_PASSWORD:-YourStrong@Pass123}
+    ports:
+      - "1433:1433"
+    volumes:
+      - ec-sql-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Log storage. The Alloy agent pushes container logs here.
+  loki:
+    image: grafana/loki:3.3.2
+    container_name: loki
+    ports:
+      - "3100:3100"
+    volumes:
+      - ec-loki-data:/loki
+
+  # Log shipper: reads container stdout via the Docker socket and pushes it to Loki.
+  alloy:
+    image: grafana/alloy:v1.5.1
+    container_name: alloy
+    depends_on:
+      - loki
+    command: run --storage.path=/var/lib/alloy/data /etc/alloy/config.alloy
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  # Metrics storage + scrape engine. Pulls /metrics from ec-api and ec-notification on an interval.
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ec-prometheus-data:/prometheus
+
+  # Trace storage. Receives OTLP spans from ec-api/ec-notification, queried via Grafana (TraceQL).
+  tempo:
+    image: grafana/tempo:2.6.1
+    container_name: tempo
+    # Tempo's image runs as a non-root user by default, but the fresh named volume below is
+    # root-owned, so it can't mkdir into it. Run as root here (local dev only).
+    user: "0:0"
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo.yaml:ro
+      - ec-tempo-data:/tmp/tempo
+    ports:
+      - "3200:3200"
+      - "4317:4317"
+
+  # Log search UI (http://localhost:3000). Loki/Prometheus/Tempo data sources are provisioned automatically.
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: grafana
+    depends_on:
+      - loki
+      - prometheus
+      - tempo
+    ports:
+      - "3000:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ec-grafana-data:/var/lib/grafana
+
+  ec-api:
+    image: ecapi:compose
+    build:
+      context: .
+      dockerfile: EC.Api/EC.Api/Dockerfile
+    deploy:
+      replicas: 3
+    # Dev-only direct access, bypassing the gateway. 3 replicas need a port RANGE (one host
+    # port per replica) since a single fixed host port can't be shared across containers.
+    ports:
+      - "8091-8093:8080"
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ConnectionStrings__AppConnectionString: Server=sqlserver,1433;Database=EC_POC_DB;User Id=sa;Password=${SQL_SA_PASSWORD:-YourStrong@Pass123};TrustServerCertificate=True;MultipleActiveResultSets=true
+      ConnectionStrings__Redis: redis:6379
+      RabbitMqSettings__Uri: rabbitmq://rabbitmq
+      RabbitMqSettings__UserName: guest
+      RabbitMqSettings__Password: guest
+
+  ec-notification:
+    image: ecnotification:compose
+    build:
+      context: ..
+      dockerfile: NotificationService/EC.NotificationService/EC.NotificationService/Dockerfile
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      # Same EC_POC_DB as ec-api; the inbox tables live in its own "notification" schema.
+      ConnectionStrings__AppConnectionString: Server=sqlserver,1433;Database=EC_POC_DB;User Id=sa;Password=${SQL_SA_PASSWORD:-YourStrong@Pass123};TrustServerCertificate=True;MultipleActiveResultSets=true
+      RabbitMqSettings__Uri: rabbitmq://rabbitmq
+      RabbitMqSettings__UserName: guest
+      RabbitMqSettings__Password: guest
+
+  # Minimal test service to prove the gateway can route to more than one backend by path.
+  sales-api:
+    image: ecsalesservice:compose
+    build:
+      context: ..
+      dockerfile: SalesService/EC.SalesService/EC.SalesService/Dockerfile
+    # Dev-only direct access, bypassing the gateway. Single replica, so one fixed host port works.
+    ports:
+      - "8082:8080"
+    environment:
+      ASPNETCORE_HTTP_PORTS: "8080"
+
+  # Single client-facing entry point. Routes to ec-api today; add more routes/clusters here as
+  # more services need public exposure. Replaces nginx as the exposed port.
+  gateway:
+    image: ecapigateway:compose
+    container_name: gateway
+    build:
+      context: ..
+      dockerfile: ApiGateway/EC.ApiGateway/EC.ApiGateway/Dockerfile
+    depends_on:
+      - ec-api
+      - sales-api
+    ports:
+      - "8080:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: "8080"
+
+volumes:
+  ec-sql-data:
+  ec-loki-data:
+  ec-grafana-data:
+  ec-prometheus-data:
+  ec-tempo-data:

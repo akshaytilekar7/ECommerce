@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="EC.Api/EC.Api/EC.Api.csproj" />
+  <Project Path="EC.Application/EC.Application.csproj" />
+  <Project Path="EC.Domain/EC.Domain.csproj" />
+  <Project Path="EC.Infrastructure/EC.Infrastructure.csproj" />
+  <Project Path="EC.Message/EC.Message.csproj" />
+  <Project Path="EC.Persistance/EC.Persistance.csproj" />
+</Solution>

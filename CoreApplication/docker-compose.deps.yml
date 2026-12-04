@@ -1,0 +1,15 @@
+# Dependencies for running EC.Api in the "Container (Dockerfile)" profile.
+# Start with: docker compose -f docker-compose.deps.yml up -d
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: ec-sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Ec_Dev#12345"
+    ports:
+      - "1433:1433"
+    volumes:
+      - ec-sqldata:/var/opt/mssql
+volumes:
+  ec-sqldata:

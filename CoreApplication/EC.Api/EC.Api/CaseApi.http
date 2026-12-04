@@ -1,0 +1,28 @@
+@EC.Api_HostAddress = http://localhost:8080
+
+### Create Case - Business
+POST {{EC.Api_HostAddress}}/Case
+Content-Type: application/json
+{
+  "name": "New Company",
+  "caseType": 1,
+  "address": {
+    "city": "Pune"
+  }
+}
+
+### Create Case - Individual
+POST {{EC.Api_HostAddress}}/Case
+Content-Type: application/json
+
+{
+  "name": "Test Individual Case",
+  "caseType": 2,
+  "address": {
+    "city": "Pune"
+  }
+}
+
+### Get Cases
+GET {{EC.Api_HostAddress}}/Case
+Accept: application/json

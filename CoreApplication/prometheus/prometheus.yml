@@ -1,0 +1,21 @@
+global:
+  # How often Prometheus pulls /metrics from each target below.
+  scrape_interval: 15s
+
+scrape_configs:
+  # ec-api runs as 3 replicas behind Docker's embedded DNS (round-robin A records).
+  # A plain static target would only ever hit whichever single replica the connection
+  # happens to resolve to. dns_sd_configs instead resolves ALL A records for "ec-api"
+  # and scrapes each container individually, so metrics from every replica are captured.
+  - job_name: ec-api
+    dns_sd_configs:
+      - names: ["ec-api"]
+        type: A
+        port: 8080
+        refresh_interval: 15s
+
+  # ec-notification has no web pipeline, so it exposes /metrics on a dedicated
+  # port via prometheus-net's standalone MetricServer.
+  - job_name: ec-notification
+    static_configs:
+      - targets: ["ec-notification:9101"]

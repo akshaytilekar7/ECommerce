@@ -1,0 +1,16 @@
+@EC.Api_HostAddress = https://localhost:7285
+
+### Create Customer
+POST {{EC.Api_HostAddress}}/Customer
+Content-Type: application/json
+Accept: application/json
+{
+  "name": "akshay",
+  "address": {
+    "city": "1111111"
+  }
+}
+
+### Get All Customers
+GET {{EC.Api_HostAddress}}/Customer
+Accept: application/json
